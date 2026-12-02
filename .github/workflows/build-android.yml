@@ -1,4 +1,3 @@
-
 name: Build Android Kotlin APK
 
 on:
@@ -35,29 +34,6 @@ jobs:
           packages: 'platforms;android-34 build-tools;34.0.0'
           accept-android-sdk-licenses: true
 
-      - name: Diagnose Android Manifest
-        shell: bash
-        run: |
-          echo "===== Main Manifest ====="
-          nl -ba app/src/main/AndroidManifest.xml
-
-          echo "===== XML Validation ====="
-          python3 - <<'PY'
-          import xml.etree.ElementTree as ET
-
-          path = "app/src/main/AndroidManifest.xml"
-
-          try:
-              ET.parse(path)
-              print("SUCCESS: Manifest XML is valid")
-          except ET.ParseError as error:
-              print(f"XML ERROR: {error}")
-              raise
-          PY
-
-          echo "===== All App Manifests ====="
-          find app/src -name AndroidManifest.xml -print
-
       - name: Build debug APK
         shell: bash
         run: |
@@ -65,13 +41,14 @@ jobs:
           LOG="$RUNNER_TEMP/klencod-gradle.log"
 
           if [ -f gradlew ]; then
-            echo "Using Gradle Wrapper"
-            chmod +x gradlew
-            ./gradlew --no-daemon --stacktrace \
+            echo "✅ Using Gradle Wrapper (gradlew)"
+            chmod +x gradlew || true
+            ./gradlew --no-daemon --build-cache --parallel \
               :app:assembleDebug -x lint -x test 2>&1 | tee "$LOG"
           else
-            echo "Gradle Wrapper missing — using system Gradle"
-            gradle --no-daemon --stacktrace \
+            echo "⚠️ gradlew غير موجود — استخدام gradle من النظام"
+            echo "ℹ️ هذا شائع في المشاريع المستوردة من الخارج"
+            gradle --no-daemon --build-cache --parallel \
               :app:assembleDebug -x lint -x test 2>&1 | tee "$LOG"
           fi
 
@@ -80,16 +57,9 @@ jobs:
         shell: bash
         run: |
           LOG="$RUNNER_TEMP/klencod-gradle.log"
-
-          echo "===== Detailed Build Diagnostics ====="
-
+          echo "===== Klencod compiler diagnostics ====="
           if [[ -f "$LOG" ]]; then
-            grep -Ei \
-              'error:|warning:|FAILED|Compilation failed|BUILD FAILED|What went wrong|SAXParseException|lineNumber|columnNumber|Caused by:' \
-              "$LOG" | tail -n 160 || true
-
-            echo "===== Last 100 Log Lines ====="
-            tail -n 100 "$LOG"
+            grep -E 'error:|warning:|FAILED|Compilation failed|BUILD FAILED|What went wrong' "$LOG" | tail -n 120 || true
           else
             echo "Gradle output file was not created."
           fi
