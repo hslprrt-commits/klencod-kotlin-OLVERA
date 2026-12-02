@@ -1,3 +1,4 @@
+
 plugins {
     id 'com.android.application'
     id 'org.jetbrains.kotlin.android'
@@ -13,15 +14,30 @@ android {
         targetSdk 34
         versionCode 1
         versionName "1.0"
+
+        def supabaseUrl = project.findProperty("SUPABASE_URL")
+                ?: "https://angemahhglfbsafztwsy.supabase.co"
+
+        def supabaseKey = project.findProperty("SUPABASE_PUBLISHABLE_KEY")
+                ?: ""
+
+        buildConfigField "String", "SUPABASE_URL", "\"${supabaseUrl}\""
+        buildConfigField "String", "SUPABASE_PUBLISHABLE_KEY", "\"${supabaseKey}\""
+    }
+
+    buildFeatures {
+        buildConfig true
     }
 
     buildTypes {
         debug {
             minifyEnabled false
         }
+
         release {
             minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'),
+                    'proguard-rules.pro'
         }
     }
 

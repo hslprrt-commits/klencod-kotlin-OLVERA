@@ -9,6 +9,8 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -17,12 +19,27 @@ import android.webkit.*
 import android.widget.*
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URLEncoder
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
-data class QuickShortcut(val title: String, val url: String)
+data class QuickShortcut(
+    val title: String,
+    val url: String
+)
+
+data class SearchResult(
+    val id: Long,
+    val url: String,
+    val title: String,
+    val description: String,
+    val domain: String
+)
 
 object BrowserEngine {
+
     private val blockedDomains = setOf(
         "doubleclick.net",
         "googlesyndication.com",
@@ -34,22 +51,38 @@ object BrowserEngine {
 
     fun normalizeInput(raw: String): String {
         val value = raw.trim()
-        if (value.isEmpty()) return "https://duckduckgo.com"
 
-        val uri = android.net.Uri.parse(value)
-        if (uri.scheme == "https" || uri.scheme == "http") return value
-
-        if (!value.contains(" ") && value.contains(".")) {
-            return "https://$value"
+        if (value.startsWith("https://", true) ||
+            value.startsWith("http://", true)
+        ) {
+            return value
         }
 
-        return "https://duckduckgo.com/?q=" +
-            URLEncoder.encode(value, "UTF-8")
+        return "https://$value"
+    }
+
+    fun isWebsiteAddress(raw: String): Boolean {
+        val value = raw.trim()
+
+        if (value.isEmpty() || value.contains(" ")) {
+            return false
+        }
+
+        val uri = android.net.Uri.parse(value)
+
+        if (uri.scheme == "http" || uri.scheme == "https") {
+            return !uri.host.isNullOrBlank()
+        }
+
+        return Regex(
+            """^(localhost|([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,})(:\d+)?(/.*)?$"""
+        ).matches(value)
     }
 
     fun isBlockedUrl(url: String): Boolean {
         val host = try {
-            android.net.Uri.parse(url).host?.lowercase(Locale.ROOT)
+            android.net.Uri.parse(url).host
+                ?.lowercase(Locale.ROOT)
                 ?: return false
         } catch (_: Exception) {
             return false
@@ -91,9 +124,20 @@ class MainActivity : Activity() {
     private lateinit var shortcutsGrid: GridLayout
     private lateinit var pageTitle: TextView
 
+    private lateinit var searchResultsContainer: LinearLayout
+    private lateinit var searchStatus: TextView
+
     private val shortcuts = mutableListOf<QuickShortcut>()
     private val history = mutableListOf<String>()
     private val favorites = mutableListOf<String>()
+
+    private val searchExecutor: ExecutorService =
+        Executors.newSingleThreadExecutor()
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var searchRequestId = 0
 
     private var english = false
     private var pageLoading = false
@@ -110,6 +154,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         english = prefs.getBoolean("english", false)
+
         loadData()
         buildInterface()
         configureBrowser()
@@ -117,27 +162,47 @@ class MainActivity : Activity() {
         showHome()
     }
 
+    // ---------------------------------------------------------
+    // STORAGE
+    // ---------------------------------------------------------
+
     private fun loadData() {
         shortcuts.clear()
         history.clear()
         favorites.clear()
 
         val saved = prefs.getString("shortcuts", null)
+
         if (saved == null) {
             shortcuts.addAll(
                 listOf(
-                    QuickShortcut("DuckDuckGo", "https://duckduckgo.com"),
-                    QuickShortcut("GitHub", "https://github.com"),
-                    QuickShortcut("Wikipedia", "https://ar.wikipedia.org"),
-                    QuickShortcut("YouTube", "https://m.youtube.com")
+                    QuickShortcut(
+                        "GitHub",
+                        "https://github.com"
+                    ),
+                    QuickShortcut(
+                        "Wikipedia",
+                        "https://ar.wikipedia.org"
+                    ),
+                    QuickShortcut(
+                        "MDN",
+                        "https://developer.mozilla.org"
+                    ),
+                    QuickShortcut(
+                        "YouTube",
+                        "https://m.youtube.com"
+                    )
                 )
             )
+
             saveShortcuts()
         } else {
             try {
                 val array = JSONArray(saved)
+
                 for (i in 0 until array.length()) {
                     val item = array.getJSONObject(i)
+
                     shortcuts.add(
                         QuickShortcut(
                             item.getString("title"),
@@ -154,9 +219,15 @@ class MainActivity : Activity() {
         loadStringList("favorites", favorites)
     }
 
-    private fun loadStringList(key: String, destination: MutableList<String>) {
+    private fun loadStringList(
+        key: String,
+        destination: MutableList<String>
+    ) {
         try {
-            val array = JSONArray(prefs.getString(key, "[]"))
+            val array = JSONArray(
+                prefs.getString(key, "[]")
+            )
+
             for (i in 0 until array.length()) {
                 destination.add(array.getString(i))
             }
@@ -167,6 +238,7 @@ class MainActivity : Activity() {
 
     private fun saveShortcuts() {
         val array = JSONArray()
+
         shortcuts.forEach {
             array.put(
                 JSONObject()
@@ -174,14 +246,30 @@ class MainActivity : Activity() {
                     .put("url", it.url)
             )
         }
-        prefs.edit().putString("shortcuts", array.toString()).apply()
+
+        prefs.edit()
+            .putString("shortcuts", array.toString())
+            .apply()
     }
 
-    private fun saveStringList(key: String, list: List<String>) {
+    private fun saveStringList(
+        key: String,
+        list: List<String>
+    ) {
         val array = JSONArray()
-        list.forEach { array.put(it) }
-        prefs.edit().putString(key, array.toString()).apply()
+
+        list.forEach {
+            array.put(it)
+        }
+
+        prefs.edit()
+            .putString(key, array.toString())
+            .apply()
     }
+
+    // ---------------------------------------------------------
+    // UI HELPERS
+    // ---------------------------------------------------------
 
     private fun rounded(
         color: Int,
@@ -205,7 +293,11 @@ class MainActivity : Activity() {
             text = value
             textSize = size
             setTextColor(color)
-            if (bold) typeface = Typeface.DEFAULT_BOLD
+
+            if (bold) {
+                typeface = Typeface.DEFAULT_BOLD
+            }
+
             gravity = Gravity.CENTER_VERTICAL
         }
     }
@@ -221,11 +313,19 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(15, 12, 15, 12)
             background = rounded(surfaceLight, 15f)
-            setOnClickListener { action() }
+
+            setOnClickListener {
+                action()
+            }
         }
     }
 
+    // ---------------------------------------------------------
+    // MAIN INTERFACE
+    // ---------------------------------------------------------
+
     private fun buildInterface() {
+
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bgColor)
@@ -243,7 +343,11 @@ class MainActivity : Activity() {
         }
 
         urlInput = EditText(this).apply {
-            hint = text("ابحث أو اكتب عنوان الموقع", "Search or enter address")
+            hint = text(
+                "ابحث في IRAQI أو اكتب عنوان الموقع",
+                "Search IRAQI or enter address"
+            )
+
             setHintTextColor(secondary)
             setTextColor(primary)
             textSize = 14f
@@ -253,13 +357,16 @@ class MainActivity : Activity() {
             background = rounded(bgColor, 20f)
 
             setOnEditorActionListener { _, actionId, event ->
+
                 if (
                     actionId == EditorInfo.IME_ACTION_GO ||
                     event?.keyCode == KeyEvent.KEYCODE_ENTER
                 ) {
                     navigateTo(urlInput.text.toString())
                     true
-                } else false
+                } else {
+                    false
+                }
             }
         }
 
@@ -268,6 +375,7 @@ class MainActivity : Activity() {
         }
 
         topBar.addView(homeButton)
+
         topBar.addView(
             urlInput,
             LinearLayout.LayoutParams(0, -2, 1f).apply {
@@ -275,6 +383,7 @@ class MainActivity : Activity() {
                 marginEnd = 8
             }
         )
+
         topBar.addView(goButton)
 
         progress = ProgressBar(
@@ -284,7 +393,10 @@ class MainActivity : Activity() {
         ).apply {
             max = 100
             progress = 0
-            progressTintList = android.content.res.ColorStateList.valueOf(secondary)
+
+            progressTintList =
+                android.content.res.ColorStateList.valueOf(secondary)
+
             visibility = View.GONE
         }
 
@@ -302,21 +414,54 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val logo = makeText("OLVERA", 25f, primary, true)
-        val languageButton = makeButton(if (english) "AR" else "EN") {
+        val logo = makeText(
+            "OLVERA",
+            25f,
+            primary,
+            true
+        )
+
+        val languageButton = makeButton(
+            if (english) "AR" else "EN"
+        ) {
             english = !english
-            prefs.edit().putBoolean("english", english).apply()
+            prefs.edit()
+                .putBoolean("english", english)
+                .apply()
+
             recreate()
         }
 
-        heading.addView(logo, LinearLayout.LayoutParams(0, -2, 1f))
+        heading.addView(
+            logo,
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+
         heading.addView(languageButton)
 
         pageTitle = makeText(
-            text("متصفحك الخاص", "Your private browser"),
+            text(
+                "متصفحك الخاص",
+                "Your private browser"
+            ),
             14f,
             secondary
         )
+
+        searchStatus = makeText(
+            text(
+                "محرك البحث IRAQI",
+                "IRAQI Search Engine"
+            ),
+            13f,
+            secondary
+        ).apply {
+            setPadding(2, 18, 2, 8)
+        }
+
+        searchResultsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
 
         val securityCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -326,7 +471,10 @@ class MainActivity : Activity() {
 
         securityCard.addView(
             makeText(
-                text("حالة الحماية", "Protection status"),
+                text(
+                    "حالة الحماية",
+                    "Protection status"
+                ),
                 15f,
                 primary,
                 true
@@ -347,7 +495,10 @@ class MainActivity : Activity() {
         )
 
         val section = makeText(
-            text("اختصارات المواقع", "Quick shortcuts"),
+            text(
+                "اختصارات المواقع",
+                "Quick shortcuts"
+            ),
             16f,
             primary,
             true
@@ -360,7 +511,10 @@ class MainActivity : Activity() {
         }
 
         val addButton = makeButton(
-            text("+ إضافة اختصار", "+ Add shortcut")
+            text(
+                "+ إضافة اختصار",
+                "+ Add shortcut"
+            )
         ) {
             addShortcutDialog()
         }.apply {
@@ -369,14 +523,24 @@ class MainActivity : Activity() {
 
         homeContent.addView(heading)
         homeContent.addView(pageTitle)
+
+        homeContent.addView(searchStatus)
+
+        homeContent.addView(
+            searchResultsContainer,
+            LinearLayout.LayoutParams(-1, -2)
+        )
+
         homeContent.addView(
             securityCard,
             LinearLayout.LayoutParams(-1, -2).apply {
                 topMargin = 22
             }
         )
+
         homeContent.addView(section)
         homeContent.addView(shortcutsGrid)
+
         homeContent.addView(
             addButton,
             LinearLayout.LayoutParams(-1, -2).apply {
@@ -385,7 +549,10 @@ class MainActivity : Activity() {
         )
 
         val toolsTitle = makeText(
-            text("أدوات المتصفح", "Browser tools"),
+            text(
+                "أدوات المتصفح",
+                "Browser tools"
+            ),
             16f,
             primary,
             true
@@ -397,18 +564,33 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
         }
 
-        tools.addView(makeButton(text("★ المفضلة", "★ Favorites")) {
-            showListDialog(favorites, text("المفضلة", "Favorites"))
-        })
+        tools.addView(
+            makeButton(
+                text("★ المفضلة", "★ Favorites")
+            ) {
+                showListDialog(
+                    favorites,
+                    text("المفضلة", "Favorites")
+                )
+            }
+        )
 
-        tools.addView(makeButton(text("◷ سجل التصفح", "◷ History")) {
-            showListDialog(history, text("سجل التصفح", "History"))
-        }.apply {
-            setPadding(12, 15, 12, 15)
-        })
+        tools.addView(
+            makeButton(
+                text("◷ سجل التصفح", "◷ History")
+            ) {
+                showListDialog(
+                    history,
+                    text("سجل التصفح", "History")
+                )
+            }.apply {
+                setPadding(12, 15, 12, 15)
+            }
+        )
 
         homeContent.addView(toolsTitle)
         homeContent.addView(tools)
+
         homePanel.addView(homeContent)
 
         webView = WebView(this).apply {
@@ -423,30 +605,60 @@ class MainActivity : Activity() {
             setBackgroundColor(surface)
         }
 
-        bottomBar.addView(makeButton("‹") {
-            if (webView.canGoBack()) webView.goBack() else showHome()
-        }, weightParams())
+        bottomBar.addView(
+            makeButton("‹") {
+                if (webView.canGoBack()) {
+                    webView.goBack()
+                } else {
+                    showHome()
+                }
+            },
+            weightParams()
+        )
 
-        bottomBar.addView(makeButton("›") {
-            if (webView.canGoForward()) webView.goForward()
-        }, weightParams())
+        bottomBar.addView(
+            makeButton("›") {
+                if (webView.canGoForward()) {
+                    webView.goForward()
+                }
+            },
+            weightParams()
+        )
 
-        bottomBar.addView(makeButton("↻") {
-            webView.reload()
-        }, weightParams())
+        bottomBar.addView(
+            makeButton("↻") {
+                webView.reload()
+            },
+            weightParams()
+        )
 
-        bottomBar.addView(makeButton("★") {
-            addCurrentFavorite()
-        }, weightParams())
+        bottomBar.addView(
+            makeButton("★") {
+                addCurrentFavorite()
+            },
+            weightParams()
+        )
 
-        bottomBar.addView(makeButton("⋮") {
-            showBrowserMenu()
-        }, weightParams())
+        bottomBar.addView(
+            makeButton("⋮") {
+                showBrowserMenu()
+            },
+            weightParams()
+        )
 
         root.addView(topBar)
         root.addView(progress)
-        root.addView(homePanel, LinearLayout.LayoutParams(-1, 0, 1f))
-        root.addView(webView, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        root.addView(
+            homePanel,
+            LinearLayout.LayoutParams(-1, 0, 1f)
+        )
+
+        root.addView(
+            webView,
+            LinearLayout.LayoutParams(-1, 0, 1f)
+        )
+
         root.addView(bottomBar)
 
         setContentView(root)
@@ -459,19 +671,303 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------------------------------------------------------
+    // IRAQI SEARCH ENGINE
+    // ---------------------------------------------------------
+
+    private fun searchIraqi(rawQuery: String) {
+
+        val query = rawQuery.trim()
+
+        if (query.isEmpty()) return
+
+        if (query.length > 200) {
+            Toast.makeText(
+                this,
+                text(
+                    "عبارة البحث طويلة جداً",
+                    "Search query is too long"
+                ),
+                Toast.LENGTH_SHORT
+            ).show()
+
+            return
+        }
+
+        val requestId = ++searchRequestId
+
+        webView.stopLoading()
+        webView.visibility = View.GONE
+        homePanel.visibility = View.VISIBLE
+
+        searchResultsContainer.removeAllViews()
+
+        searchStatus.text = text(
+            "جاري البحث في IRAQI...",
+            "Searching IRAQI..."
+        )
+
+        searchExecutor.execute {
+
+            var connection: HttpURLConnection? = null
+
+            try {
+
+                val supabaseUrl =
+                    BuildConfig.SUPABASE_URL.trimEnd('/')
+
+                val publishableKey =
+                    BuildConfig.SUPABASE_PUBLISHABLE_KEY
+
+                if (supabaseUrl.isBlank()) {
+                    throw Exception("Supabase URL is missing")
+                }
+
+                if (publishableKey.isBlank()) {
+                    throw Exception(
+                        "Supabase publishable key is missing"
+                    )
+                }
+
+                connection = URL(
+                    "$supabaseUrl/rest/v1/rpc/search_olvera"
+                ).openConnection() as HttpURLConnection
+
+                connection.requestMethod = "POST"
+                connection.connectTimeout = 15000
+                connection.readTimeout = 20000
+                connection.doOutput = true
+
+                connection.setRequestProperty(
+                    "apikey",
+                    publishableKey
+                )
+
+                connection.setRequestProperty(
+                    "Authorization",
+                    "Bearer $publishableKey"
+                )
+
+                connection.setRequestProperty(
+                    "Content-Type",
+                    "application/json"
+                )
+
+                connection.setRequestProperty(
+                    "Accept",
+                    "application/json"
+                )
+
+                val body = JSONObject()
+                    .put("p_query", query)
+                    .put("p_limit", 20)
+                    .toString()
+
+                connection.outputStream.use { output ->
+                    output.write(
+                        body.toByteArray(Charsets.UTF_8)
+                    )
+                }
+
+                val responseCode = connection.responseCode
+
+                val responseStream =
+                    if (responseCode in 200..299) {
+                        connection.inputStream
+                    } else {
+                        connection.errorStream
+                    }
+
+                val response =
+                    responseStream?.bufferedReader()?.use {
+                        it.readText()
+                    } ?: ""
+
+                if (responseCode !in 200..299) {
+                    throw Exception(
+                        "HTTP $responseCode: $response"
+                    )
+                }
+
+                val jsonArray = JSONArray(response)
+
+                val results = mutableListOf<SearchResult>()
+
+                for (i in 0 until jsonArray.length()) {
+
+                    val item = jsonArray.getJSONObject(i)
+
+                    val resultUrl =
+                        item.optString("url", "")
+
+                    val uri =
+                        android.net.Uri.parse(resultUrl)
+
+                    val validUrl =
+                        (uri.scheme == "https" ||
+                         uri.scheme == "http") &&
+                         !uri.host.isNullOrBlank()
+
+                    if (validUrl) {
+
+                        results.add(
+                            SearchResult(
+                                id = item.optLong("id"),
+                                url = resultUrl,
+                                title = item.optString(
+                                    "title",
+                                    "Untitled"
+                                ),
+                                description = item.optString(
+                                    "description",
+                                    ""
+                                ),
+                                domain = item.optString(
+                                    "domain",
+                                    uri.host ?: ""
+                                )
+                            )
+                        )
+                    }
+                }
+
+                mainHandler.post {
+
+                    if (
+                        !isFinishing &&
+                        requestId == searchRequestId
+                    ) {
+                        renderSearchResults(results)
+                    }
+                }
+
+            } catch (e: Exception) {
+
+                mainHandler.post {
+
+                    if (
+                        !isFinishing &&
+                        requestId == searchRequestId
+                    ) {
+
+                        searchStatus.text = text(
+                            "تعذر تنفيذ البحث. تحقق من الاتصال وحاول مجدداً.",
+                            "Search failed. Check your connection and try again."
+                        )
+
+                        Toast.makeText(
+                            this,
+                            e.message ?: "Search error",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+
+            } finally {
+                connection?.disconnect()
+            }
+        }
+    }
+
+    private fun renderSearchResults(
+        results: List<SearchResult>
+    ) {
+
+        searchResultsContainer.removeAllViews()
+
+        if (results.isEmpty()) {
+
+            searchStatus.text = text(
+                "لم يتم العثور على نتائج.",
+                "No results found."
+            )
+
+            return
+        }
+
+        searchStatus.text = text(
+            "نتائج IRAQI: ${results.size}",
+            "IRAQI results: ${results.size}"
+        )
+
+        results.forEach { result ->
+
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(16, 14, 16, 14)
+                background = rounded(surface)
+                isClickable = true
+                isFocusable = true
+
+                setOnClickListener {
+                    navigateTo(result.url)
+                }
+            }
+
+            card.addView(
+                makeText(
+                    result.title,
+                    16f,
+                    primary,
+                    true
+                )
+            )
+
+            card.addView(
+                makeText(
+                    result.domain,
+                    12f,
+                    secondary
+                ).apply {
+                    setPadding(0, 5, 0, 5)
+                }
+            )
+
+            if (result.description.isNotBlank()) {
+
+                card.addView(
+                    makeText(
+                        result.description,
+                        13f,
+                        secondary
+                    )
+                )
+            }
+
+            searchResultsContainer.addView(
+                card,
+                LinearLayout.LayoutParams(-1, -2).apply {
+                    bottomMargin = 10
+                }
+            )
+        }
+    }
+
+    // ---------------------------------------------------------
+    // WEB BROWSER
+    // ---------------------------------------------------------
+
     private fun configureBrowser() {
+
         webView.settings.apply {
+
             javaScriptEnabled = true
             domStorageEnabled = true
             loadWithOverviewMode = true
             useWideViewPort = true
+
             builtInZoomControls = true
             displayZoomControls = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+
+            mixedContentMode =
+                WebSettings.MIXED_CONTENT_NEVER_ALLOW
+
             allowFileAccess = false
             allowContentAccess = false
+
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(false)
+
             cacheMode = WebSettings.LOAD_DEFAULT
         }
 
@@ -481,8 +977,12 @@ class MainActivity : Activity() {
                 view: WebView?,
                 request: WebResourceRequest?
             ): Boolean {
+
                 val uri = request?.url ?: return false
-                val scheme = uri.scheme?.lowercase(Locale.ROOT)
+
+                val scheme =
+                    uri.scheme?.lowercase(Locale.ROOT)
+
                 return scheme != "http" && scheme != "https"
             }
 
@@ -490,10 +990,15 @@ class MainActivity : Activity() {
                 view: WebView?,
                 request: WebResourceRequest?
             ): WebResourceResponse? {
-                val url = request?.url?.toString() ?: return null
+
+                val url =
+                    request?.url?.toString() ?: return null
+
                 return if (BrowserEngine.isBlockedUrl(url)) {
                     BrowserEngine.blockedResponse()
-                } else null
+                } else {
+                    null
+                }
             }
 
             override fun onPageStarted(
@@ -501,16 +1006,28 @@ class MainActivity : Activity() {
                 url: String?,
                 favicon: Bitmap?
             ) {
+
                 pageLoading = true
                 progress.visibility = View.VISIBLE
-                url?.let { urlInput.setText(it) }
+
+                url?.let {
+                    urlInput.setText(it)
+                }
             }
 
-            override fun onPageFinished(view: WebView?, url: String?) {
+            override fun onPageFinished(
+                view: WebView?,
+                url: String?
+            ) {
+
                 pageLoading = false
                 progress.visibility = View.GONE
 
-                if (!url.isNullOrBlank() && url.startsWith("http")) {
+                if (
+                    !url.isNullOrBlank() &&
+                    url.startsWith("http")
+                ) {
+
                     addHistory(url)
                     pageTitle.text = url
                 }
@@ -521,10 +1038,15 @@ class MainActivity : Activity() {
                 request: WebResourceRequest?,
                 error: WebResourceError?
             ) {
+
                 if (request?.isForMainFrame == true) {
+
                     Toast.makeText(
                         this@MainActivity,
-                        text("تعذر تحميل الصفحة", "Unable to load page"),
+                        text(
+                            "تعذر تحميل الصفحة",
+                            "Unable to load page"
+                        ),
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -540,79 +1062,164 @@ class MainActivity : Activity() {
         }
 
         webView.webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView?, value: Int) {
+
+            override fun onProgressChanged(
+                view: WebView?,
+                value: Int
+            ) {
+
                 progress.progress = value
+
                 progress.visibility =
-                    if (value >= 100) View.GONE else View.VISIBLE
+                    if (value >= 100) {
+                        View.GONE
+                    } else {
+                        View.VISIBLE
+                    }
             }
 
-            override fun onReceivedTitle(view: WebView?, title: String?) {
-                if (!title.isNullOrBlank()) pageTitle.text = title
+            override fun onReceivedTitle(
+                view: WebView?,
+                title: String?
+            ) {
+
+                if (!title.isNullOrBlank()) {
+                    pageTitle.text = title
+                }
             }
         }
     }
 
-    private fun navigateTo(raw: String) {
-        val url = BrowserEngine.normalizeInput(raw)
-        val uri = android.net.Uri.parse(url)
+    // ---------------------------------------------------------
+    // NAVIGATION
+    // ---------------------------------------------------------
 
-        if (uri.scheme != "http" && uri.scheme != "https") {
-            Toast.makeText(
-                this,
-                text("رابط غير صالح", "Invalid URL"),
-                Toast.LENGTH_SHORT
-            ).show()
+    private fun navigateTo(raw: String) {
+
+        val value = raw.trim()
+
+        if (value.isEmpty()) return
+
+        if (!BrowserEngine.isWebsiteAddress(value)) {
+
+            urlInput.setText(value)
+            searchIraqi(value)
+
             return
         }
 
+        val url = BrowserEngine.normalizeInput(value)
+        val uri = android.net.Uri.parse(url)
+
+        if (
+            (uri.scheme != "http" && uri.scheme != "https") ||
+            uri.host.isNullOrBlank()
+        ) {
+
+            Toast.makeText(
+                this,
+                text(
+                    "رابط غير صالح",
+                    "Invalid URL"
+                ),
+                Toast.LENGTH_SHORT
+            ).show()
+
+            return
+        }
+
+        searchRequestId++
+
         urlInput.setText(url)
+
         homePanel.visibility = View.GONE
         webView.visibility = View.VISIBLE
+
         webView.loadUrl(url)
     }
 
     private fun showHome() {
+
+        searchRequestId++
+
         webView.stopLoading()
         webView.visibility = View.GONE
+
         homePanel.visibility = View.VISIBLE
         progress.visibility = View.GONE
+
         urlInput.setText("")
+
+        searchStatus.text = text(
+            "محرك البحث IRAQI",
+            "IRAQI Search Engine"
+        )
     }
 
+    // ---------------------------------------------------------
+    // HISTORY AND FAVORITES
+    // ---------------------------------------------------------
+
     private fun addHistory(url: String) {
+
         history.remove(url)
         history.add(0, url)
-        if (history.size > 100) history.removeAt(history.lastIndex)
+
+        if (history.size > 100) {
+            history.removeAt(history.lastIndex)
+        }
+
         saveStringList("history", history)
     }
 
     private fun addCurrentFavorite() {
+
         val url = webView.url ?: return
+
         if (!favorites.contains(url)) {
+
             favorites.add(0, url)
+
             saveStringList("favorites", favorites)
+
             Toast.makeText(
                 this,
-                text("تمت الإضافة للمفضلة", "Added to favorites"),
+                text(
+                    "تمت الإضافة للمفضلة",
+                    "Added to favorites"
+                ),
                 Toast.LENGTH_SHORT
             ).show()
         }
     }
 
+    // ---------------------------------------------------------
+    // SHORTCUTS
+    // ---------------------------------------------------------
+
     private fun renderShortcuts() {
+
         shortcutsGrid.removeAllViews()
 
         shortcuts.forEachIndexed { index, item ->
+
             val card = TextView(this).apply {
+
                 text = item.title
                 textSize = 14f
                 setTextColor(primary)
+
                 gravity = Gravity.CENTER
                 setPadding(10, 24, 10, 24)
+
                 background = rounded(surface)
-                setOnClickListener { navigateTo(item.url) }
+
+                setOnClickListener {
+                    navigateTo(item.url)
+                }
 
                 setOnLongClickListener {
+
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle(item.title)
                         .setItems(
@@ -621,15 +1228,21 @@ class MainActivity : Activity() {
                                 text("حذف", "Delete")
                             )
                         ) { _, which ->
+
                             if (which == 0) {
+
                                 navigateTo(item.url)
+
                             } else {
+
                                 shortcuts.removeAt(index)
+
                                 saveShortcuts()
                                 renderShortcuts()
                             }
                         }
                         .show()
+
                     true
                 }
             }
@@ -639,7 +1252,12 @@ class MainActivity : Activity() {
                 GridLayout.LayoutParams().apply {
                     width = 0
                     height = -2
-                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+
+                    columnSpec = GridLayout.spec(
+                        GridLayout.UNDEFINED,
+                        1f
+                    )
+
                     setMargins(5, 5, 5, 5)
                 }
             )
@@ -647,8 +1265,12 @@ class MainActivity : Activity() {
     }
 
     private fun addShortcutDialog() {
+
         val titleField = EditText(this).apply {
-            hint = text("اسم الموقع", "Website name")
+            hint = text(
+                "اسم الموقع",
+                "Website name"
+            )
         }
 
         val urlField = EditText(this).apply {
@@ -658,47 +1280,110 @@ class MainActivity : Activity() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(25, 10, 25, 5)
+
             addView(titleField)
             addView(urlField)
         }
 
         AlertDialog.Builder(this)
-            .setTitle(text("إضافة اختصار", "Add shortcut"))
+            .setTitle(
+                text(
+                    "إضافة اختصار",
+                    "Add shortcut"
+                )
+            )
             .setView(layout)
-            .setPositiveButton(text("حفظ", "Save")) { _, _ ->
-                val title = titleField.text.toString().trim()
-                val url = BrowserEngine.normalizeInput(urlField.text.toString())
+            .setPositiveButton(
+                text("حفظ", "Save")
+            ) { _, _ ->
 
-                if (title.isNotBlank()) {
-                    shortcuts.add(QuickShortcut(title, url))
+                val title =
+                    titleField.text.toString().trim()
+
+                val rawUrl =
+                    urlField.text.toString().trim()
+
+                if (
+                    title.isNotBlank() &&
+                    BrowserEngine.isWebsiteAddress(rawUrl)
+                ) {
+
+                    val url =
+                        BrowserEngine.normalizeInput(rawUrl)
+
+                    shortcuts.add(
+                        QuickShortcut(title, url)
+                    )
+
                     saveShortcuts()
                     renderShortcuts()
+
+                } else {
+
+                    Toast.makeText(
+                        this,
+                        text(
+                            "تحقق من الاسم ورابط الموقع",
+                            "Check the name and website address"
+                        ),
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
-            .setNegativeButton(text("إلغاء", "Cancel"), null)
+            .setNegativeButton(
+                text("إلغاء", "Cancel"),
+                null
+            )
             .show()
     }
 
-    private fun showListDialog(items: MutableList<String>, title: String) {
+    // ---------------------------------------------------------
+    // LIST DIALOGS
+    // ---------------------------------------------------------
+
+    private fun showListDialog(
+        items: MutableList<String>,
+        title: String
+    ) {
+
         val labels = items.toTypedArray()
 
         AlertDialog.Builder(this)
             .setTitle(title)
             .setItems(labels) { _, index ->
-                navigateTo(labels[index])
+
+                if (index in labels.indices) {
+                    navigateTo(labels[index])
+                }
             }
-            .setNeutralButton(text("مسح الكل", "Clear all")) { _, _ ->
+            .setNeutralButton(
+                text("مسح الكل", "Clear all")
+            ) { _, _ ->
+
                 items.clear()
+
                 saveStringList(
-                    if (items === history) "history" else "favorites",
+                    if (items === history) {
+                        "history"
+                    } else {
+                        "favorites"
+                    },
                     items
                 )
             }
-            .setNegativeButton(text("إغلاق", "Close"), null)
+            .setNegativeButton(
+                text("إغلاق", "Close"),
+                null
+            )
             .show()
     }
 
+    // ---------------------------------------------------------
+    // BROWSER MENU
+    // ---------------------------------------------------------
+
     private fun showBrowserMenu() {
+
         val options = arrayOf(
             text("الصفحة الرئيسية", "Home"),
             text("المفضلة", "Favorites"),
@@ -710,14 +1395,31 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("OLVERA")
             .setItems(options) { _, index ->
+
                 when (index) {
+
                     0 -> showHome()
-                    1 -> showListDialog(favorites, options[1])
-                    2 -> showListDialog(history, options[2])
+
+                    1 -> showListDialog(
+                        favorites,
+                        options[1]
+                    )
+
+                    2 -> showListDialog(
+                        history,
+                        options[2]
+                    )
+
                     3 -> clearSession()
+
                     4 -> {
+
                         english = !english
-                        prefs.edit().putBoolean("english", english).apply()
+
+                        prefs.edit()
+                            .putBoolean("english", english)
+                            .apply()
+
                         recreate()
                     }
                 }
@@ -725,20 +1427,38 @@ class MainActivity : Activity() {
             .show()
     }
 
+    // ---------------------------------------------------------
+    // CLEAR SESSION
+    // ---------------------------------------------------------
+
     private fun clearSession() {
+
         AlertDialog.Builder(this)
-            .setTitle(text("مسح بيانات التصفح", "Clear browsing data"))
+            .setTitle(
+                text(
+                    "مسح بيانات التصفح",
+                    "Clear browsing data"
+                )
+            )
             .setMessage(
                 text(
                     "سيتم مسح سجل التصفح والكوكيز وذاكرة المواقع.",
                     "History, cookies and website storage will be cleared."
                 )
             )
-            .setPositiveButton(text("مسح", "Clear")) { _, _ ->
+            .setPositiveButton(
+                text("مسح", "Clear")
+            ) { _, _ ->
+
                 history.clear()
+
                 saveStringList("history", history)
-                CookieManager.getInstance().removeAllCookies(null)
+
+                CookieManager.getInstance()
+                    .removeAllCookies(null)
+
                 CookieManager.getInstance().flush()
+
                 webView.clearCache(true)
                 webView.clearHistory()
                 webView.clearFormData()
@@ -746,34 +1466,61 @@ class MainActivity : Activity() {
 
                 Toast.makeText(
                     this,
-                    text("تم مسح بيانات التصفح", "Browsing data cleared"),
+                    text(
+                        "تم مسح بيانات التصفح",
+                        "Browsing data cleared"
+                    ),
                     Toast.LENGTH_SHORT
                 ).show()
 
                 showHome()
             }
-            .setNegativeButton(text("إلغاء", "Cancel"), null)
+            .setNegativeButton(
+                text("إلغاء", "Cancel"),
+                null
+            )
             .show()
     }
 
+    // ---------------------------------------------------------
+    // BACK BUTTON
+    // ---------------------------------------------------------
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+
         when {
-            webView.visibility == View.VISIBLE && webView.canGoBack() ->
+
+            webView.visibility == View.VISIBLE &&
+            webView.canGoBack() -> {
                 webView.goBack()
+            }
 
-            webView.visibility == View.VISIBLE ->
+            webView.visibility == View.VISIBLE -> {
                 showHome()
+            }
 
-            else -> super.onBackPressed()
+            else -> {
+                super.onBackPressed()
+            }
         }
     }
 
+    // ---------------------------------------------------------
+    // DESTROY
+    // ---------------------------------------------------------
+
     override fun onDestroy() {
+
+        searchRequestId++
+
+        searchExecutor.shutdownNow()
+
         if (::webView.isInitialized) {
             webView.stopLoading()
             webView.destroy()
         }
+
         super.onDestroy()
     }
 }

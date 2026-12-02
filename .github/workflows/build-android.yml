@@ -1,4 +1,5 @@
-name: Build Android Kotlin APK
+
+name: Build OLVERA Android APK
 
 on:
   workflow_dispatch:
@@ -7,12 +8,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: klencod-kotlin-${{ github.repository }}
+  group: olvera-android-${{ github.repository }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Build debug APK
+    name: Build OLVERA APK
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -36,19 +37,25 @@ jobs:
 
       - name: Build debug APK
         shell: bash
+        env:
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
         run: |
           set -o pipefail
-          LOG="$RUNNER_TEMP/klencod-gradle.log"
+          LOG="$RUNNER_TEMP/olvera-gradle.log"
+
+          if [ -z "$SUPABASE_PUBLISHABLE_KEY" ]; then
+            echo "ERROR: SUPABASE_PUBLISHABLE_KEY is missing"
+            exit 1
+          fi
 
           if [ -f gradlew ]; then
-            echo "✅ Using Gradle Wrapper (gradlew)"
-            chmod +x gradlew || true
+            chmod +x gradlew
             ./gradlew --no-daemon --build-cache --parallel \
+              -PSUPABASE_PUBLISHABLE_KEY="$SUPABASE_PUBLISHABLE_KEY" \
               :app:assembleDebug -x lint -x test 2>&1 | tee "$LOG"
           else
-            echo "⚠️ gradlew غير موجود — استخدام gradle من النظام"
-            echo "ℹ️ هذا شائع في المشاريع المستوردة من الخارج"
             gradle --no-daemon --build-cache --parallel \
+              -PSUPABASE_PUBLISHABLE_KEY="$SUPABASE_PUBLISHABLE_KEY" \
               :app:assembleDebug -x lint -x test 2>&1 | tee "$LOG"
           fi
 
@@ -56,18 +63,15 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          LOG="$RUNNER_TEMP/klencod-gradle.log"
-          echo "===== Klencod compiler diagnostics ====="
+          LOG="$RUNNER_TEMP/olvera-gradle.log"
           if [[ -f "$LOG" ]]; then
-            grep -E 'error:|warning:|FAILED|Compilation failed|BUILD FAILED|What went wrong' "$LOG" | tail -n 120 || true
-          else
-            echo "Gradle output file was not created."
+            grep -E 'error:|warning:|FAILED|BUILD FAILED|What went wrong' "$LOG" | tail -n 120 || true
           fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: klencod-kotlin-debug-apk
+          name: OLVERA-IRAQI-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 7
