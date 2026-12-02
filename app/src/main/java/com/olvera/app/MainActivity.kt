@@ -37,9 +37,7 @@ object BrowserEngine {
         if (value.isEmpty()) return "https://duckduckgo.com"
 
         val uri = android.net.Uri.parse(value)
-        if (uri.scheme == "https" || uri.scheme == "http") {
-            return value
-        }
+        if (uri.scheme == "https" || uri.scheme == "http") return value
 
         if (!value.contains(" ") && value.contains(".")) {
             return "https://$value"
@@ -51,7 +49,8 @@ object BrowserEngine {
 
     fun isBlockedUrl(url: String): Boolean {
         val host = try {
-            android.net.Uri.parse(url).host?.lowercase(Locale.ROOT) ?: return false
+            android.net.Uri.parse(url).host?.lowercase(Locale.ROOT)
+                ?: return false
         } catch (_: Exception) {
             return false
         }
@@ -75,7 +74,7 @@ object BrowserEngine {
 
 class MainActivity : Activity() {
 
-    private val background = Color.rgb(9, 9, 9)
+    private val bgColor = Color.rgb(9, 9, 9)
     private val surface = Color.rgb(24, 24, 24)
     private val surfaceLight = Color.rgb(34, 34, 34)
     private val border = Color.rgb(55, 55, 55)
@@ -229,7 +228,7 @@ class MainActivity : Activity() {
     private fun buildInterface() {
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(background)
+            setBackgroundColor(bgColor)
         }
 
         topBar = LinearLayout(this).apply {
@@ -248,17 +247,17 @@ class MainActivity : Activity() {
             setHintTextColor(secondary)
             setTextColor(primary)
             textSize = 14f
-            singleLine = true
+            setSingleLine(true)
             imeOptions = EditorInfo.IME_ACTION_GO
             setPadding(15, 12, 15, 12)
-            background = rounded(background, 20f)
+            background = rounded(bgColor, 20f)
 
             setOnEditorActionListener { _, actionId, event ->
                 if (
                     actionId == EditorInfo.IME_ACTION_GO ||
                     event?.keyCode == KeyEvent.KEYCODE_ENTER
                 ) {
-                    navigateTo(text.toString())
+                    navigateTo(urlInput.text.toString())
                     true
                 } else false
             }
@@ -291,7 +290,7 @@ class MainActivity : Activity() {
 
         homePanel = ScrollView(this).apply {
             setPadding(18, 22, 18, 20)
-            setBackgroundColor(background)
+            setBackgroundColor(bgColor)
         }
 
         val homeContent = LinearLayout(this).apply {
@@ -310,10 +309,7 @@ class MainActivity : Activity() {
             recreate()
         }
 
-        heading.addView(
-            logo,
-            LinearLayout.LayoutParams(0, -2, 1f)
-        )
+        heading.addView(logo, LinearLayout.LayoutParams(0, -2, 1f))
         heading.addView(languageButton)
 
         pageTitle = makeText(
@@ -416,7 +412,7 @@ class MainActivity : Activity() {
         homePanel.addView(homeContent)
 
         webView = WebView(this).apply {
-            setBackgroundColor(background)
+            setBackgroundColor(bgColor)
             visibility = View.GONE
         }
 
@@ -428,8 +424,7 @@ class MainActivity : Activity() {
         }
 
         bottomBar.addView(makeButton("‹") {
-            if (webView.canGoBack()) webView.goBack()
-            else showHome()
+            if (webView.canGoBack()) webView.goBack() else showHome()
         }, weightParams())
 
         bottomBar.addView(makeButton("›") {
@@ -488,7 +483,6 @@ class MainActivity : Activity() {
             ): Boolean {
                 val uri = request?.url ?: return false
                 val scheme = uri.scheme?.lowercase(Locale.ROOT)
-
                 return scheme != "http" && scheme != "https"
             }
 
@@ -497,10 +491,9 @@ class MainActivity : Activity() {
                 request: WebResourceRequest?
             ): WebResourceResponse? {
                 val url = request?.url?.toString() ?: return null
-                if (BrowserEngine.isBlockedUrl(url)) {
-                    return BrowserEngine.blockedResponse()
-                }
-                return null
+                return if (BrowserEngine.isBlockedUrl(url)) {
+                    BrowserEngine.blockedResponse()
+                } else null
             }
 
             override fun onPageStarted(
@@ -554,9 +547,7 @@ class MainActivity : Activity() {
             }
 
             override fun onReceivedTitle(view: WebView?, title: String?) {
-                if (!title.isNullOrBlank()) {
-                    pageTitle.text = title
-                }
+                if (!title.isNullOrBlank()) pageTitle.text = title
             }
         }
     }
@@ -566,7 +557,11 @@ class MainActivity : Activity() {
         val uri = android.net.Uri.parse(url)
 
         if (uri.scheme != "http" && uri.scheme != "https") {
-            Toast.makeText(this, text("رابط غير صالح", "Invalid URL"), Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                text("رابط غير صالح", "Invalid URL"),
+                Toast.LENGTH_SHORT
+            ).show()
             return
         }
 
@@ -587,9 +582,7 @@ class MainActivity : Activity() {
     private fun addHistory(url: String) {
         history.remove(url)
         history.add(0, url)
-        if (history.size > 100) {
-            history.removeAt(history.lastIndex)
-        }
+        if (history.size > 100) history.removeAt(history.lastIndex)
         saveStringList("history", history)
     }
 
@@ -628,8 +621,9 @@ class MainActivity : Activity() {
                                 text("حذف", "Delete")
                             )
                         ) { _, which ->
-                            if (which == 0) navigateTo(item.url)
-                            else {
+                            if (which == 0) {
+                                navigateTo(item.url)
+                            } else {
                                 shortcuts.removeAt(index)
                                 saveShortcuts()
                                 renderShortcuts()
@@ -673,9 +667,7 @@ class MainActivity : Activity() {
             .setView(layout)
             .setPositiveButton(text("حفظ", "Save")) { _, _ ->
                 val title = titleField.text.toString().trim()
-                val url = BrowserEngine.normalizeInput(
-                    urlField.text.toString()
-                )
+                val url = BrowserEngine.normalizeInput(urlField.text.toString())
 
                 if (title.isNotBlank()) {
                     shortcuts.add(QuickShortcut(title, url))
@@ -687,10 +679,7 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun showListDialog(
-        items: MutableList<String>,
-        title: String
-    ) {
+    private fun showListDialog(items: MutableList<String>, title: String) {
         val labels = items.toTypedArray()
 
         AlertDialog.Builder(this)
@@ -748,17 +737,19 @@ class MainActivity : Activity() {
             .setPositiveButton(text("مسح", "Clear")) { _, _ ->
                 history.clear()
                 saveStringList("history", history)
-                android.webkit.CookieManager.getInstance().removeAllCookies(null)
-                android.webkit.CookieManager.getInstance().flush()
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
                 webView.clearCache(true)
                 webView.clearHistory()
                 webView.clearFormData()
                 webView.clearSslPreferences()
+
                 Toast.makeText(
                     this,
                     text("تم مسح بيانات التصفح", "Browsing data cleared"),
                     Toast.LENGTH_SHORT
                 ).show()
+
                 showHome()
             }
             .setNegativeButton(text("إلغاء", "Cancel"), null)
@@ -779,8 +770,10 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        webView.stopLoading()
-        webView.destroy()
+        if (::webView.isInitialized) {
+            webView.stopLoading()
+            webView.destroy()
+        }
         super.onDestroy()
     }
 }
