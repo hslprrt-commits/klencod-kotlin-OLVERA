@@ -3,8 +3,11 @@ package com.olvera.app
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.SharedPreferences
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
@@ -26,6 +29,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.io.ByteArrayInputStream
+import java.net.URLEncoder
 
 data class QuickShortcut(
     val title: String,
@@ -52,7 +56,7 @@ object BrowserEngine {
         return if (looksLikeDomain) {
             "https://$trimmed"
         } else {
-            "https://duckduckgo.com/?q=${java.net.URLEncoder.encode(trimmed, "UTF-8")}"
+            "https://duckduckgo.com/?q=${URLEncoder.encode(trimmed, "UTF-8")}"
         }
     }
 
@@ -95,7 +99,7 @@ class MainActivity : Activity() {
         showHomePanel()
     }
 
-    private fun loadShortcuts(prefs: android.content.SharedPreferences) {
+    private fun loadShortcuts(prefs: SharedPreferences) {
         shortcuts.clear()
         val saved = prefs.getString("shortcuts_v1", null)
         if (saved.isNullOrBlank()) {
@@ -156,7 +160,8 @@ class MainActivity : Activity() {
             setHintTextColor(Color.parseColor("#71717A"))
             setTextColor(textPrimary)
             textSize = 14f
-            singleLine = true
+            setSingleLine(true)
+            maxLines = 1
             imeOptions = EditorInfo.IME_ACTION_GO
             setPadding(24, 14, 24, 14)
             background = GradientDrawable().apply {
@@ -194,7 +199,7 @@ class MainActivity : Activity() {
             max = 100
             progress = 0
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 6)
-            progressTintList = android.content.res.ColorStateList.valueOf(accentColor)
+            progressTintList = ColorStateList.valueOf(accentColor)
             setBackgroundColor(bgDark)
             visibility = View.GONE
         }
@@ -222,7 +227,7 @@ class MainActivity : Activity() {
             text = "OLVERA • متصفح خاص وسريع"
             setTextColor(textPrimary)
             textSize = 18f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            typeface = Typeface.DEFAULT_BOLD
         }
 
         val themeBtn = createPillButton("ثيم", surfaceDark, textPrimary) {
@@ -251,7 +256,7 @@ class MainActivity : Activity() {
             text = "اختصارات سريعة"
             setTextColor(accentColor)
             textSize = 15f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            typeface = Typeface.DEFAULT_BOLD
             setPadding(4, 18, 4, 10)
         }
 
@@ -449,7 +454,7 @@ class MainActivity : Activity() {
             setPadding(36, 20, 36, 10)
         }
         val titleField = EditText(this).apply {
-            hint = "اسم الاختصار (مثلاً: بوابة أور)"
+            hint = "اسم الاختصار"
         }
         val urlField = EditText(this).apply {
             hint = "الرابط (مثلاً: https://example.com)"
@@ -494,12 +499,14 @@ class MainActivity : Activity() {
         }
     }
 
+    @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (webView.visibility == View.VISIBLE && webView.canGoBack()) {
             webView.goBack()
         } else if (webView.visibility == View.VISIBLE) {
             showHomePanel()
         } else {
+            @Suppress("DEPRECATION")
             super.onBackPressed()
         }
     }
