@@ -1,521 +1,506 @@
-
 package com.olvera.app
 
 import android.app.Activity
-import android.os.Bundle
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.app.AlertDialog
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
 import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
-import android.webkit.*
-import android.widget.*
-import android.text.InputType
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.EditText
+import android.widget.GridLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import java.io.ByteArrayInputStream
+
+data class QuickShortcut(
+    val title: String,
+    val url: String
+)
+
+object BrowserEngine {
+    private val blockedDomains = setOf(
+        "doubleclick.net",
+        "googlesyndication.com",
+        "adservice.google.com",
+        "pagead2.googlesyndication.com",
+        "ads.yahoo.com",
+        "taboola.com",
+        "outbrain.com"
+    )
+
+    fun normalizeInput(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return "https://duckduckgo.com"
+        if (trimmed.startsWith("https://")) return trimmed
+        if (trimmed.startsWith("http://")) return trimmed.replaceFirst("http://", "https://")
+        val looksLikeDomain = !trimmed.contains(" ") && trimmed.contains(".")
+        return if (looksLikeDomain) {
+            "https://$trimmed"
+        } else {
+            "https://duckduckgo.com/?q=${java.net.URLEncoder.encode(trimmed, "UTF-8")}"
+        }
+    }
+
+    fun isBlockedUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return blockedDomains.any { domain -> lower.contains(domain) }
+    }
+
+    fun emptyBlockedResponse(): WebResourceResponse {
+        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+    }
+}
 
 class MainActivity : Activity() {
 
-    private val bg = Color.rgb(10, 10, 11)
-    private val surface = Color.rgb(25, 25, 27)
-    private val surface2 = Color.rgb(37, 37, 40)
-    private val silver = Color.rgb(190, 190, 195)
-    private val white = Color.WHITE
+    private lateinit var webView: WebView
+    private lateinit var urlInput: EditText
+    private lateinit var progressBar: ProgressBar
+    private lateinit var homePanel: ScrollView
+    private lateinit var shortcutsGrid: GridLayout
+    private lateinit var rootLayout: LinearLayout
+    private lateinit var topBar: LinearLayout
+    private lateinit var bottomBar: LinearLayout
 
-    private lateinit var browser: WebView
-    private lateinit var addressBar: EditText
-    private lateinit var progress: ProgressBar
-    private lateinit var titleView: TextView
-
-    private lateinit var backButton: TextView
-    private lateinit var forwardButton: TextView
-
-    private fun dp(value: Int): Int =
-        (value * resources.displayMetrics.density).toInt()
+    private var accentColor: Int = Color.parseColor("#8B5CF6")
+    private var isCyberCyan: Boolean = false
+    private val shortcuts = mutableListOf<QuickShortcut>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        window.statusBarColor = bg
-        window.navigationBarColor = bg
+        val prefs = getSharedPreferences("olvera_browser_prefs", Context.MODE_PRIVATE)
+        isCyberCyan = prefs.getBoolean("cyber_cyan", false)
+        accentColor = if (isCyberCyan) Color.parseColor("#06B6D4") else Color.parseColor("#8B5CF6")
 
-        createInterface()
-        configureBrowser()
+        loadShortcuts(prefs)
+        buildUi()
+        setupWebView()
+        renderShortcuts()
+        showHomePanel()
+    }
 
-        if (savedInstanceState != null) {
-            browser.restoreState(savedInstanceState)
+    private fun loadShortcuts(prefs: android.content.SharedPreferences) {
+        shortcuts.clear()
+        val saved = prefs.getString("shortcuts_v1", null)
+        if (saved.isNullOrBlank()) {
+            shortcuts.addAll(
+                listOf(
+                    QuickShortcut("DuckDuckGo", "https://duckduckgo.com"),
+                    QuickShortcut("GitHub", "https://github.com"),
+                    QuickShortcut("Wikipedia", "https://ar.wikipedia.org"),
+                    QuickShortcut("YouTube", "https://m.youtube.com")
+                )
+            )
+            saveShortcuts()
         } else {
-            browser.loadUrl("https://www.google.com")
+            saved.split("||").forEach { entry ->
+                val parts = entry.split("::")
+                if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
+                    shortcuts.add(QuickShortcut(parts[0], parts[1]))
+                }
+            }
         }
     }
 
-    private fun createInterface() {
+    private fun saveShortcuts() {
+        val serialized = shortcuts.joinToString("||") { "${it.title}::${it.url}" }
+        getSharedPreferences("olvera_browser_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putString("shortcuts_v1", serialized)
+            .apply()
+    }
 
-        val root = LinearLayout(this).apply {
+    private fun buildUi() {
+        val bgDark = Color.parseColor("#09090B")
+        val surfaceDark = Color.parseColor("#14141A")
+        val textPrimary = Color.parseColor("#F4F4F5")
+
+        rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(bg)
+            setBackgroundColor(bgDark)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT
+            )
         }
 
-        // Header
-
-        val header = LinearLayout(this).apply {
+        topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(10))
+            setBackgroundColor(surfaceDark)
+            setPadding(16, 14, 16, 14)
         }
 
-        val logo = TextView(this).apply {
-            text = "OLVERA"
-            textSize = 21f
-            setTextColor(white)
-            typeface = Typeface.DEFAULT_BOLD
+        val homeBtn = createPillButton("🏠", surfaceDark, textPrimary) {
+            showHomePanel()
         }
 
-        header.addView(
-            logo,
-            LinearLayout.LayoutParams(0, -2, 1f)
-        )
-
-        val shield = TextView(this).apply {
-            text = "◈"
-            textSize = 25f
-            setTextColor(silver)
-        }
-
-        header.addView(shield)
-
-        root.addView(header)
-
-        // Address bar
-
-        val addressContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            background = rounded(surface2, 18)
-        }
-
-        addressBar = EditText(this).apply {
-            hint = "ابحث أو اكتب عنوان الموقع"
-            setHintTextColor(0xFF888888.toInt())
-            setTextColor(white)
+        urlInput = EditText(this).apply {
+            hint = "ابحث أو اكتب رابطاً (HTTPS)..."
+            setHintTextColor(Color.parseColor("#71717A"))
+            setTextColor(textPrimary)
             textSize = 14f
             singleLine = true
-            inputType = InputType.TYPE_CLASS_TEXT or
-                    InputType.TYPE_TEXT_VARIATION_URI
             imeOptions = EditorInfo.IME_ACTION_GO
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            background = null
-
-            setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == EditorInfo.IME_ACTION_GO) {
-                    navigate()
+            setPadding(24, 14, 24, 14)
+            background = GradientDrawable().apply {
+                setColor(bgDark)
+                cornerRadius = 28f
+                setStroke(2, accentColor)
+            }
+            setOnEditorActionListener { _, actionId, event ->
+                if (actionId == EditorInfo.IME_ACTION_GO ||
+                    (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
+                ) {
+                    navigateTo(text.toString())
                     true
-                } else false
+                } else {
+                    false
+                }
             }
         }
 
-        addressContainer.addView(
-            addressBar,
-            LinearLayout.LayoutParams(0, dp(48), 1f)
+        val goBtn = createPillButton("اذهب", accentColor, Color.WHITE) {
+            navigateTo(urlInput.text.toString())
+        }
+
+        topBar.addView(homeBtn)
+        topBar.addView(
+            urlInput,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = 10
+                marginEnd = 10
+            }
         )
+        topBar.addView(goBtn)
 
-        val goButton = makeButton("↗") {
-            navigate()
-        }
-
-        addressContainer.addView(goButton)
-
-        val addressParams = LinearLayout.LayoutParams(
-            -1, -2
-        ).apply {
-            setMargins(dp(12), dp(4), dp(12), dp(10))
-        }
-
-        root.addView(addressContainer, addressParams)
-
-        // Loading progress
-
-        progress = ProgressBar(
-            this,
-            null,
-            android.R.attr.progressBarStyleHorizontal
-        ).apply {
+        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             progress = 0
-            progressTintList =
-                android.content.res.ColorStateList.valueOf(silver)
-            progressBackgroundTintList =
-                android.content.res.ColorStateList.valueOf(bg)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 6)
+            progressTintList = android.content.res.ColorStateList.valueOf(accentColor)
+            setBackgroundColor(bgDark)
+            visibility = View.GONE
         }
 
-        root.addView(
-            progress,
-            LinearLayout.LayoutParams(-1, dp(2))
+        homePanel = ScrollView(this).apply {
+            setBackgroundColor(bgDark)
+            setPadding(20, 20, 20, 20)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+
+        val homeContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val titleView = TextView(this).apply {
+            text = "OLVERA • متصفح خاص وسريع"
+            setTextColor(textPrimary)
+            textSize = 18f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+
+        val themeBtn = createPillButton("ثيم", surfaceDark, textPrimary) {
+            toggleAccentTheme()
+        }
+
+        headerRow.addView(
+            titleView,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
+        headerRow.addView(themeBtn)
 
-        // Page title
-
-        titleView = TextView(this).apply {
-            text = "الصفحة الرئيسية"
-            textSize = 12f
-            setTextColor(silver)
-            setPadding(dp(16), dp(7), dp(16), dp(7))
+        val shieldBanner = TextView(this).apply {
+            text = "🛡️ حماية أساسية مفعّلة • حجب نطاقات إعلانية معروفة • فرض HTTPS"
+            setTextColor(Color.parseColor("#A1A1AA"))
+            textSize = 12.5f
+            setPadding(18, 14, 18, 14)
+            background = GradientDrawable().apply {
+                setColor(surfaceDark)
+                cornerRadius = 20f
+                setStroke(1, Color.parseColor("#27272A"))
+            }
         }
 
-        root.addView(titleView)
-
-        // Browser
-
-        browser = WebView(this).apply {
-            setBackgroundColor(bg)
+        val sectionLabel = TextView(this).apply {
+            text = "اختصارات سريعة"
+            setTextColor(accentColor)
+            textSize = 15f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setPadding(4, 18, 4, 10)
         }
 
-        root.addView(
-            browser,
-            LinearLayout.LayoutParams( -1, 0, 1f)
+        shortcutsGrid = GridLayout(this).apply {
+            columnCount = 2
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val addShortcutBtn = createPillButton("+ إضافة اختصار", surfaceDark, textPrimary) {
+            showAddShortcutDialog()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = 16
+            }
+        }
+
+        homeContent.addView(headerRow)
+        homeContent.addView(
+            shieldBanner,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = 14
+            }
         )
+        homeContent.addView(sectionLabel)
+        homeContent.addView(shortcutsGrid)
+        homeContent.addView(addShortcutBtn)
+        homePanel.addView(homeContent)
 
-        // Bottom navigation
+        webView = WebView(this).apply {
+            setBackgroundColor(bgDark)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            visibility = View.GONE
+        }
 
-        val bottom = LinearLayout(this).apply {
+        bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(dp(5), dp(8), dp(5), dp(8))
-            setBackgroundColor(surface)
+            setBackgroundColor(surfaceDark)
+            setPadding(12, 10, 12, 10)
         }
 
-        backButton = makeNavButton("‹", "رجوع") {
-            if (browser.canGoBack()) browser.goBack()
+        val backBtn = createPillButton("رجوع", surfaceDark, textPrimary) {
+            if (webView.visibility == View.VISIBLE && webView.canGoBack()) {
+                webView.goBack()
+            } else {
+                showHomePanel()
+            }
+        }
+        val forwardBtn = createPillButton("تقديم", surfaceDark, textPrimary) {
+            if (webView.visibility == View.VISIBLE && webView.canGoForward()) {
+                webView.goForward()
+            }
+        }
+        val reloadBtn = createPillButton("تحديث", surfaceDark, textPrimary) {
+            if (webView.visibility == View.VISIBLE) {
+                webView.reload()
+            }
         }
 
-        forwardButton = makeNavButton("›", "تقدم") {
-            if (browser.canGoForward()) browser.goForward()
-        }
+        bottomBar.addView(backBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 })
+        bottomBar.addView(forwardBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 })
+        bottomBar.addView(reloadBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        val homeButton = makeNavButton("⌂", "الرئيسية") {
-            browser.loadUrl("https://www.google.com")
-        }
+        rootLayout.addView(topBar)
+        rootLayout.addView(progressBar)
+        rootLayout.addView(homePanel)
+        rootLayout.addView(webView)
+        rootLayout.addView(bottomBar)
 
-        val refreshButton = makeNavButton("⟳", "تحديث") {
-            browser.reload()
-        }
-
-        val menuButton = makeNavButton("⋮", "المزيد") {
-            showMenu()
-        }
-
-        bottom.addView(backButton, weightParams())
-        bottom.addView(forwardButton, weightParams())
-        bottom.addView(homeButton, weightParams())
-        bottom.addView(refreshButton, weightParams())
-        bottom.addView(menuButton, weightParams())
-
-        root.addView(bottom)
-
-        setContentView(root)
+        setContentView(rootLayout)
     }
 
-    private fun configureBrowser() {
-
-        browser.settings.apply {
-
+    private fun setupWebView() {
+        webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
-
             loadWithOverviewMode = true
             useWideViewPort = true
-
             builtInZoomControls = true
             displayZoomControls = false
-
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             allowFileAccess = false
             allowContentAccess = false
-
-            javaScriptCanOpenWindowsAutomatically = false
-            setSupportMultipleWindows(false)
-
-            mixedContentMode =
-                WebSettings.MIXED_CONTENT_NEVER_ALLOW
-
-            cacheMode = WebSettings.LOAD_DEFAULT
-
-            if (android.os.Build.VERSION.SDK_INT >= 26) {
-                safeBrowsingEnabled = true
-            }
         }
 
-        browser.webViewClient = object : WebViewClient() {
-
-            override fun shouldOverrideUrlLoading(
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
                 view: WebView?,
                 request: WebResourceRequest?
-            ): Boolean {
-                return false
+            ): WebResourceResponse? {
+                val url = request?.url?.toString().orEmpty()
+                if (url.isNotEmpty() && BrowserEngine.isBlockedUrl(url)) {
+                    return BrowserEngine.emptyBlockedResponse()
+                }
+                return super.shouldInterceptRequest(view, request)
             }
 
-            override fun onPageStarted(
-                view: WebView?,
-                url: String?,
-                favicon: android.graphics.Bitmap?
-            ) {
-                progress.visibility = android.view.View.VISIBLE
-                progress.progress = 0
-
-                if (url != null) {
-                    addressBar.setText(url)
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                progressBar.visibility = View.VISIBLE
+                if (!url.isNullOrBlank()) {
+                    urlInput.setText(url)
                 }
             }
 
-            override fun onPageFinished(
-                view: WebView?,
-                url: String?
-            ) {
-                progress.visibility = android.view.View.GONE
-
-                if (url != null) {
-                    addressBar.setText(url)
-                    titleView.text =
-                        view?.title ?: "OLVERA"
-                }
-
-                updateNavigation()
-            }
-
-            override fun onReceivedSslError(
-                view: WebView?,
-                handler: SslErrorHandler?,
-                error: SslError?
-            ) {
-                handler?.cancel()
-                Toast.makeText(
-                    this@MainActivity,
-                    "تعذر التحقق من شهادة أمان الموقع",
-                    Toast.LENGTH_LONG
-                ).show()
+            override fun onPageFinished(view: WebView?, url: String?) {
+                progressBar.visibility = View.GONE
             }
         }
 
-        browser.webChromeClient = object : WebChromeClient() {
-
-            override fun onProgressChanged(
-                view: WebView?,
-                newProgress: Int
-            ) {
-                progress.progress = newProgress
-
-                progress.visibility =
-                    if (newProgress >= 100)
-                        android.view.View.GONE
-                    else
-                        android.view.View.VISIBLE
-            }
-
-            override fun onReceivedTitle(
-                view: WebView?,
-                title: String?
-            ) {
-                titleView.text = title ?: "OLVERA"
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                progressBar.progress = newProgress
+                if (newProgress >= 100) {
+                    progressBar.visibility = View.GONE
+                }
             }
         }
     }
 
-    private fun navigate() {
-
-        var input = addressBar.text.toString().trim()
-
-        if (input.isEmpty()) return
-
-        val url = when {
-
-            input.startsWith("https://") ||
-            input.startsWith("http://") -> input
-
-            input.contains(" ") ||
-            !input.contains(".") -> {
-                "https://www.google.com/search?q=" +
-                        java.net.URLEncoder.encode(input, "UTF-8")
-            }
-
-            else -> "https://$input"
-        }
-
-        browser.loadUrl(url)
-
-        val manager = getSystemService(
-            Context.INPUT_METHOD_SERVICE
-        ) as InputMethodManager
-
-        manager.hideSoftInputFromWindow(
-            addressBar.windowToken,
-            0
-        )
-
-        addressBar.clearFocus()
+    private fun navigateTo(rawInput: String) {
+        val targetUrl = BrowserEngine.normalizeInput(rawInput)
+        urlInput.setText(targetUrl)
+        homePanel.visibility = View.GONE
+        webView.visibility = View.VISIBLE
+        webView.loadUrl(targetUrl)
     }
 
-    private fun showMenu() {
+    private fun showHomePanel() {
+        webView.visibility = View.GONE
+        progressBar.visibility = View.GONE
+        homePanel.visibility = View.VISIBLE
+    }
 
-        val options = arrayOf(
-            "الصفحة الرئيسية",
-            "إعادة تحميل الصفحة",
-            "نسخ الرابط",
-            "مشاركة الرابط",
-            "معلومات الصفحة"
-        )
+    private fun toggleAccentTheme() {
+        isCyberCyan = !isCyberCyan
+        accentColor = if (isCyberCyan) Color.parseColor("#06B6D4") else Color.parseColor("#8B5CF6")
+        getSharedPreferences("olvera_browser_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("cyber_cyan", isCyberCyan)
+            .apply()
+        recreate()
+    }
+
+    private fun renderShortcuts() {
+        shortcutsGrid.removeAllViews()
+        val cardColor = Color.parseColor("#14141A")
+        val textColor = Color.parseColor("#F4F4F5")
+
+        shortcuts.forEachIndexed { index, item ->
+            val card = Button(this).apply {
+                text = item.title
+                setTextColor(textColor)
+                textSize = 14f
+                isAllCaps = false
+                setPadding(16, 28, 16, 28)
+                background = GradientDrawable().apply {
+                    setColor(cardColor)
+                    cornerRadius = 22f
+                    setStroke(2, accentColor)
+                }
+                setOnClickListener {
+                    navigateTo(item.url)
+                }
+                setOnLongClickListener {
+                    shortcuts.removeAt(index)
+                    saveShortcuts()
+                    renderShortcuts()
+                    Toast.makeText(context, "تم حذف الاختصار", Toast.LENGTH_SHORT).show()
+                    true
+                }
+            }
+            val params = GridLayout.LayoutParams().apply {
+                width = 0
+                height = GridLayout.LayoutParams.WRAP_CONTENT
+                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                setMargins(8, 8, 8, 8)
+            }
+            shortcutsGrid.addView(card, params)
+        }
+    }
+
+    private fun showAddShortcutDialog() {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(36, 20, 36, 10)
+        }
+        val titleField = EditText(this).apply {
+            hint = "اسم الاختصار (مثلاً: بوابة أور)"
+        }
+        val urlField = EditText(this).apply {
+            hint = "الرابط (مثلاً: https://example.com)"
+        }
+        container.addView(titleField)
+        container.addView(urlField)
 
         AlertDialog.Builder(this)
-            .setTitle("OLVERA")
-            .setItems(options) { _, index ->
-
-                when (index) {
-
-                    0 -> browser.loadUrl(
-                        "https://www.google.com"
-                    )
-
-                    1 -> browser.reload()
-
-                    2 -> {
-                        val clipboard =
-                            getSystemService(CLIPBOARD_SERVICE)
-                                    as android.content.ClipboardManager
-
-                        clipboard.setPrimaryClip(
-                            android.content.ClipData.newPlainText(
-                                "URL",
-                                browser.url ?: ""
-                            )
-                        )
-
-                        toast("تم نسخ الرابط")
-                    }
-
-                    3 -> {
-                        val intent =
-                            android.content.Intent(
-                                android.content.Intent.ACTION_SEND
-                            ).apply {
-                                type = "text/plain"
-                                putExtra(
-                                    android.content.Intent.EXTRA_TEXT,
-                                    browser.url ?: ""
-                                )
-                            }
-
-                        startActivity(
-                            android.content.Intent.createChooser(
-                                intent,
-                                "مشاركة الرابط"
-                            )
-                        )
-                    }
-
-                    4 -> {
-                        AlertDialog.Builder(this)
-                            .setTitle("معلومات الصفحة")
-                            .setMessage(
-                                "العنوان: ${browser.title}\n\n" +
-                                "الرابط: ${browser.url}"
-                            )
-                            .setPositiveButton("إغلاق", null)
-                            .show()
-                    }
+            .setTitle("إضافة اختصار سريع")
+            .setView(container)
+            .setPositiveButton("حفظ") { _, _ ->
+                val title = titleField.text.toString().trim()
+                val url = BrowserEngine.normalizeInput(urlField.text.toString())
+                if (title.isNotEmpty() && url.isNotEmpty()) {
+                    shortcuts.add(QuickShortcut(title, url))
+                    saveShortcuts()
+                    renderShortcuts()
                 }
             }
+            .setNegativeButton("إلغاء", null)
             .show()
     }
 
-    private fun updateNavigation() {
-        backButton.alpha =
-            if (browser.canGoBack()) 1f else 0.4f
-
-        forwardButton.alpha =
-            if (browser.canGoForward()) 1f else 0.4f
-    }
-
-    private fun rounded(
-        color: Int,
-        radius: Int
-    ) = GradientDrawable().apply {
-        setColor(color)
-        cornerRadius = dp(radius).toFloat()
-    }
-
-    private fun makeButton(
-        text: String,
-        action: () -> Unit
-    ) = TextView(this).apply {
-        this.text = text
-        textSize = 20f
-        gravity = Gravity.CENTER
-        setTextColor(white)
-        setPadding(dp(12), dp(5), dp(12), dp(5))
-        setOnClickListener { action() }
-    }
-
-    private fun makeNavButton(
-        icon: String,
+    private fun createPillButton(
         label: String,
-        action: () -> Unit
-    ) = LinearLayout(this).apply {
-
-        orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER
-
-        val iconView = TextView(this@MainActivity).apply {
-            text = icon
-            textSize = 25f
-            gravity = Gravity.CENTER
-            setTextColor(silver)
-        }
-
-        val textView = TextView(this@MainActivity).apply {
+        bgColor: Int,
+        fgColor: Int,
+        onClick: () -> Unit
+    ): Button {
+        return Button(this).apply {
             text = label
-            textSize = 10f
-            gravity = Gravity.CENTER
-            setTextColor(white)
+            setTextColor(fgColor)
+            textSize = 13f
+            isAllCaps = false
+            setPadding(24, 12, 24, 12)
+            background = GradientDrawable().apply {
+                setColor(bgColor)
+                cornerRadius = 24f
+                setStroke(1, Color.parseColor("#27272A"))
+            }
+            setOnClickListener { onClick() }
         }
-
-        addView(iconView)
-        addView(textView)
-
-        setOnClickListener { action() }
-    }
-
-    private fun weightParams() =
-        LinearLayout.LayoutParams(0, -2, 1f)
-
-    private fun toast(message: String) {
-        Toast.makeText(
-            this,
-            message,
-            Toast.LENGTH_SHORT
-        ).show()
     }
 
     override fun onBackPressed() {
-        if (::browser.isInitialized && browser.canGoBack()) {
-            browser.goBack()
+        if (webView.visibility == View.VISIBLE && webView.canGoBack()) {
+            webView.goBack()
+        } else if (webView.visibility == View.VISIBLE) {
+            showHomePanel()
         } else {
             super.onBackPressed()
         }
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        if (::browser.isInitialized) {
-            browser.saveState(outState)
-        }
-    }
-
-    override fun onDestroy() {
-        if (::browser.isInitialized) {
-            browser.stopLoading()
-            browser.loadUrl("about:blank")
-            browser.removeAllViews()
-            browser.destroy()
-        }
-        super.onDestroy()
     }
 }
